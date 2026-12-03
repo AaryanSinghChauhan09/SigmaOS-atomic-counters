@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-atomic-counters: atomic counters component model.
 //!
 //! Real implementation: counterss, events, validation, deterministic storage.
