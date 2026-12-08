@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-atomic-counters — kernel atomic/REFCOUNT hardening audit.
 //!
 //! Parses /boot/config-* for atomic-related options (DEBUG_ATOMIC,

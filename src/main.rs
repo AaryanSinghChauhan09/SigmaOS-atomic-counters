@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use atomic_counters::*;
 
 fn main() {
