@@ -1,240 +1,215 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-atomic-counters: atomic counters component model.
+//! SigmaOS-atomic-counters — kernel atomic/REFCOUNT hardening audit.
 //!
-//! Real implementation: counterss, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses /boot/config-* for atomic-related options (DEBUG_ATOMIC,
+//! ATOMIC64_SELFTEST, REFCOUNT_FULL, LIST_HARDENED, FORTIFY_SOURCE,
+//! HARDENED_USERCOPY, SLAB_FREELIST_HARDENED) and scores the
+//! hardening posture for atomic-counter correctness.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Counters {
-    pub id: String,
+/// A config option with its state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opt {
     pub name: String,
-    pub kind: String,
-    pub detail: String,
+    pub state: OptState, // y / m / not set
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptState {
+    Y,
+    M,
+    NotSet,
 }
 
-#[derive(Debug)]
-pub enum AtomicCountersError {
-    EmptyCountersName,
-    DuplicateCounters(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for AtomicCountersError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyCountersName => write!(f, "counters name must not be empty"),
-            Self::DuplicateCounters(id) => write!(f, "duplicate counters {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for AtomicCountersError {}
-
-pub struct AtomicCounters {
-    pub name: String,
-    counterss: BTreeMap<String, Counters>,
-    events: BTreeMap<String, Event>,
-}
-
-impl AtomicCounters {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            counterss: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_counters(&mut self, item: Counters) -> Result<(), AtomicCountersError> {
-        if item.name.trim().is_empty() {
-            return Err(AtomicCountersError::EmptyCountersName);
-        }
-        let id = item.id.clone();
-        if self.counterss.contains_key(&id) {
-            return Err(AtomicCountersError::DuplicateCounters(id.clone()));
-        }
-        self.counterss.insert(id, item);
-        Ok(())
-    }
-
-    pub fn counters_count(&self) -> usize {
-        self.counterss.len()
-    }
-
-    pub fn get_counters(&self, id: &str) -> Option<&Counters> {
-        self.counterss.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), AtomicCountersError> {
-        if event.subject.trim().is_empty() {
-            return Err(AtomicCountersError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn counterss(&self) -> impl Iterator<Item = &Counters> {
-        self.counterss.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.counterss.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, AtomicCountersError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(AtomicCountersError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || AtomicCountersError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_counters(Counters {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Parse kernel config text into option map.
+pub fn parse_config(text: &str) -> Vec<Opt> {
+    text.lines()
+        .map(str::trim)
+        .filter_map(|l| {
+            if let Some(comment) = l.strip_prefix("# ") {
+                // "# CONFIG_X is not set"
+                let name = comment.strip_suffix(" is not set")?;
+                Some(Opt {
+                    name: name.to_string(),
+                    state: OptState::NotSet,
+                })
+            } else if let Some(rest) = l.strip_prefix("CONFIG_") {
+                let (name, val) = rest.split_once('=').unwrap_or((rest, ""));
+                let state = match val {
+                    "y" => OptState::Y,
+                    "m" => OptState::M,
+                    _ => OptState::NotSet,
+                };
+                Some(Opt {
+                    name: format!("CONFIG_{name}"),
+                    state,
+                })
+            } else {
+                None
             }
-        }
-        Ok(store)
+        })
+        .collect()
+}
+
+/// Look up an option's state.
+pub fn get<'a>(opts: &'a [Opt], name: &str) -> Option<&'a Opt> {
+    opts.iter().find(|o| o.name == name)
+}
+
+/// Hardening checks we care about for atomic-counter safety.
+pub const CHECKS: &[(&str, &str, bool)] = &[
+    // (config name, description, want_enabled)
+    (
+        "CONFIG_DEBUG_ATOMIC",
+        "atomic op debugging (sleep-in-atomic detection)",
+        false,
+    ),
+    (
+        "CONFIG_DEBUG_ATOMIC_SLEEP",
+        "sleep-in-atomic detection",
+        false,
+    ),
+    ("CONFIG_DEBUG_LIST", "linked-list corruption checks", false),
+    (
+        "CONFIG_ATOMIC64_SELFTEST",
+        "atomic64 self-test at boot",
+        false,
+    ),
+    (
+        "CONFIG_BUG_ON_DATA_CORRUPTION",
+        "BUG on list/refcount corruption",
+        false,
+    ),
+    (
+        "CONFIG_SLAB_FREELIST_HARDENED",
+        "slab freelist pointer hardening",
+        true,
+    ),
+    (
+        "CONFIG_SLAB_FREELIST_RANDOM",
+        "slab freelist randomization",
+        true,
+    ),
+    ("CONFIG_FORTIFY_SOURCE", "compile-time buffer checks", true),
+    ("CONFIG_HARDENED_USERCOPY", "usercopy bounds checks", true),
+    ("CONFIG_LIST_HARDENED", "list pointer hardening", true),
+    ("CONFIG_VMAP_STACK", "vmalloc'd kernel stacks", true),
+    ("CONFIG_STACKPROTECTOR", "stack canaries", true),
+    (
+        "CONFIG_STACKPROTECTOR_STRONG",
+        "strong stack canaries",
+        true,
+    ),
+    (
+        "CONFIG_INIT_ON_ALLOC_DEFAULT_ON",
+        "init-on-alloc (kills stale data)",
+        true,
+    ),
+    ("CONFIG_INIT_ON_FREE_DEFAULT_ON", "init-on-free", true),
+];
+
+/// Per-check result.
+pub struct CheckResult {
+    pub name: &'static str,
+    pub desc: &'static str,
+    pub enabled: bool,
+    pub wanted: bool, // production wants enabled=true for hardening opts
+    pub pass: bool,
+}
+
+/// Evaluate all checks.
+pub fn evaluate(opts: &[Opt]) -> Vec<CheckResult> {
+    CHECKS
+        .iter()
+        .map(|(name, desc, want)| {
+            let enabled = matches!(
+                get(opts, name).map(|o| o.state),
+                Some(OptState::Y | OptState::M)
+            );
+            CheckResult {
+                name,
+                desc,
+                enabled,
+                wanted: *want,
+                pass: enabled == *want,
+            }
+        })
+        .collect()
+}
+
+/// Score: fraction of checks passing (0-100).
+pub fn score(results: &[CheckResult]) -> u32 {
+    if results.is_empty() {
+        return 0;
     }
+    let pass = results.iter().filter(|r| r.pass).count();
+    (pass * 100 / results.len()) as u32
+}
+
+/// Findings: notable gaps.
+pub fn findings(results: &[CheckResult]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|r| !r.pass)
+        .map(|r| {
+            if r.wanted {
+                format!(
+                    "{} disabled — {} (recommended for hardening)",
+                    r.name, r.desc
+                )
+            } else {
+                format!(
+                    "{} enabled — {} (debug option on in production)",
+                    r.name, r.desc
+                )
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_counters(id: &str, name: &str) -> Counters {
-        Counters {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_states() {
+        let opts = parse_config(
+            "CONFIG_FORTIFY_SOURCE=y\n# CONFIG_DEBUG_ATOMIC is not set\nCONFIG_SLUB_DEBUG_ON=m\n",
+        );
+        assert_eq!(
+            get(&opts, "CONFIG_FORTIFY_SOURCE").unwrap().state,
+            OptState::Y
+        );
+        assert_eq!(
+            get(&opts, "CONFIG_DEBUG_ATOMIC").unwrap().state,
+            OptState::NotSet
+        );
+        assert_eq!(
+            get(&opts, "CONFIG_SLUB_DEBUG_ON").unwrap().state,
+            OptState::M
+        );
     }
 
     #[test]
-    fn test_create() {
-        let m = AtomicCounters::new("AtomicCounters");
-        assert_eq!(m.name, "AtomicCounters");
-        assert_eq!(m.counters_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn evaluate_score() {
+        let opts = parse_config(
+            "CONFIG_SLAB_FREELIST_HARDENED=y\nCONFIG_FORTIFY_SOURCE=y\nCONFIG_HARDENED_USERCOPY=y\nCONFIG_LIST_HARDENED=y\nCONFIG_VMAP_STACK=y\nCONFIG_STACKPROTECTOR=y\nCONFIG_STACKPROTECTOR_STRONG=y\nCONFIG_INIT_ON_ALLOC_DEFAULT_ON=y\nCONFIG_INIT_ON_FREE_DEFAULT_ON=y\nCONFIG_SLAB_FREELIST_RANDOM=y\n",
+        );
+        let r = evaluate(&opts);
+        assert!(score(&r) > 50);
+        // DEBUG_ATOMIC not set → pass (we want it off)
+        assert!(
+            r.iter()
+                .find(|x| x.name == "CONFIG_DEBUG_ATOMIC")
+                .unwrap()
+                .pass
+        );
     }
 
     #[test]
-    fn test_add_counters() {
-        let mut m = AtomicCounters::new("AtomicCounters");
-        m.add_counters(sample_counters("a1", "Alpha")).unwrap();
-        assert_eq!(m.counters_count(), 1);
-        assert!(m.get_counters("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = AtomicCounters::new("AtomicCounters");
-        assert!(m.add_counters(sample_counters("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = AtomicCounters::new("AtomicCounters");
-        m.add_counters(sample_counters("x", "One")).unwrap();
-        assert!(m.add_counters(sample_counters("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = AtomicCounters::new("AtomicCounters");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn debug_on_fails() {
+        let opts = parse_config("CONFIG_DEBUG_ATOMIC=y\n");
+        let r = evaluate(&opts);
+        let d = r.iter().find(|x| x.name == "CONFIG_DEBUG_ATOMIC").unwrap();
+        assert!(!d.pass);
+        assert!(findings(&r).iter().any(|s| s.contains("debug option on")));
     }
 }

@@ -8,3 +8,7 @@ description = "SigmaOS atomic-counters component - kernel_subsystem"
 [lib]
 name = "atomic_counters"
 path = "src/lib.rs"
+
+[[bin]]
+name = "SigmaOS-atomic-counters"
+path = "src/main.rs"
