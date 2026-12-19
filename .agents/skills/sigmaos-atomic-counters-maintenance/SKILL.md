@@ -1,6 +1,6 @@
 ---
 name: sigmaos-atomic-counters-maintenance
-description: Maintain SigmaOS-atomic-counters (system): atomic counters component
+description: "Maintain SigmaOS-atomic-counters (system): atomic counters component"
 ---
 
 # SigmaOS-atomic-counters Maintenance & Parity Skill
