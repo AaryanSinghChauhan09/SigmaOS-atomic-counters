@@ -4,7 +4,7 @@ atomic counters component
 
 ## Overview
 
-`SigmaOS-atomic-counters` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-atomic-counters` — kernel atomic/REFCOUNT hardening audit. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
