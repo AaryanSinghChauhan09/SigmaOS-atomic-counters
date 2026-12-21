@@ -7,7 +7,7 @@ description = "kernel atomic/REFCOUNT hardening audit"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-atomic-counters", "sigmaos-atomic-counters"]
 depends_on = []
 
 [maturity]
