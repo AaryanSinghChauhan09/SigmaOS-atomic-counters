@@ -1,6 +1,6 @@
 # SigmaOS-atomic-counters
 
-- **Description:** atomic counters component
+- **Description:** kernel atomic/REFCOUNT hardening audit
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~243 non-empty LOC
 - **Tests:** `tests/` present
