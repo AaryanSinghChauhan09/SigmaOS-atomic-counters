@@ -4,7 +4,7 @@ atomic counters component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `SigmaOS-atomic-counters`, `sigmaos-atomic-counters`
 - **Maturity:** Implemented
 - **Language:** rust
 
